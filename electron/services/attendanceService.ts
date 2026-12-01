@@ -19,58 +19,128 @@ export interface ImportResult {
   dateRange?: { from: string; to: string };
 }
 
+type DateSourceKind = 'serial' | 'dmy_string' | 'iso_string';
+
+interface ParsedDateInfo {
+  year: number;
+  month: number;
+  day: number;
+  dateStr: string;
+  source: DateSourceKind;
+}
+
+function formatYmd(year: number, month: number, day: number): string {
+  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+function isValidYmd(year: number, month: number, day: number): boolean {
+  if (year < 1900 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) {
+    return false;
+  }
+  const d = new Date(Date.UTC(year, month - 1, day));
+  return d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day;
+}
+
 /**
- * Chuyển đổi ô Ngày trong Excel sang YYYY-MM-DD
- * Hỗ trợ định dạng số serial Excel (ví dụ 46296), chuỗi ngày YYYY-MM-DD, DD/MM/YYYY hoặc Date object
+ * Chuyển đổi ô Ngày trong Excel sang YYYY-MM-DD kèm thông tin nguồn định dạng
+ * Hỗ trợ:
+ *  - Số serial Excel (ví dụ 46296)
+ *  - Date object
+ *  - Chuỗi ngày Việt Nam DD/MM/YYYY hoặc DD/MM/YYYY HH:mm:ss
+ *  - Chuỗi ngày ISO YYYY-MM-DD hoặc YYYY-MM-DD HH:mm:ss
  */
-function parseDateCell(val: any): string | null {
+function parseDateCellInfo(val: any): ParsedDateInfo | null {
   if (val === null || val === undefined || val === '') return null;
 
-  // 1. Nếu là số serial Excel (e.g. 46296)
-  if (typeof val === 'number') {
+  // 1. Nếu là số serial Excel (e.g. 46296 hoặc 46296.56319)
+  if (typeof val === 'number' && !isNaN(val)) {
+    const wholeDays = Math.floor(val);
     // 25569 là số ngày từ 1900-01-01 đến mốc Unix Epoch 1970-01-01
-    const date = new Date(Math.round((val - 25569) * 86400 * 1000));
+    const date = new Date((wholeDays - 25569) * 86400 * 1000);
     if (!isNaN(date.getTime())) {
-      const y = date.getUTCFullYear();
-      const m = String(date.getUTCMonth() + 1).padStart(2, '0');
-      const d = String(date.getUTCDate()).padStart(2, '0');
-      return `${y}-${m}-${d}`;
+      const year = date.getUTCFullYear();
+      const month = date.getUTCMonth() + 1;
+      const day = date.getUTCDate();
+      return {
+        year,
+        month,
+        day,
+        dateStr: formatYmd(year, month, day),
+        source: 'serial',
+      };
     }
   }
 
   // 2. Nếu là Date object
-  // if (val instanceof Date && !isNaN(val.getTime())) {
-  //   const y = val.getFullYear();
-  //   const m = String(val.getMonth() + 1).padStart(2, '0');
-  //   const d = String(val.getDate()).padStart(2, '0');
-  //   return `${y}-${m}-${d}`;
-  // }
+  if (val instanceof Date && !isNaN(val.getTime())) {
+    const year = val.getFullYear();
+    const month = val.getMonth() + 1;
+    const day = val.getDate();
+    return {
+      year,
+      month,
+      day,
+      dateStr: formatYmd(year, month, day),
+      source: 'serial',
+    };
+  }
 
   // 3. Nếu là chuỗi
-  // if (typeof val === 'string') {
-  //   const s = val.trim();
-  //   if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
-  //   if (/^\d{1,2}\/\d{1,2}\/\d{4}$/.test(s)) {
-  //     const parts = s.split('/');
-  //     return `${parts[2]}-${parts[1].padStart(2, '0')}-${parts[0].padStart(2, '0')}`;
-  //   }
-  //   return s;
-  // }
+  if (typeof val === 'string') {
+    const s = val.trim();
+
+    // 3.1 Định dạng Việt Nam: DD/MM/YYYY hoặc DD-MM-YYYY (có thể kèm giờ phía sau)
+    const dmyMatch = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})(?:[\sT].*)?$/);
+    if (dmyMatch) {
+      const day = parseInt(dmyMatch[1], 10);
+      const month = parseInt(dmyMatch[2], 10);
+      const year = parseInt(dmyMatch[3], 10);
+      if (isValidYmd(year, month, day)) {
+        return {
+          year,
+          month,
+          day,
+          dateStr: formatYmd(year, month, day),
+          source: 'dmy_string',
+        };
+      }
+    }
+
+    // 3.2 Định dạng ISO: YYYY-MM-DD hoặc YYYY/MM/DD (có thể kèm giờ phía sau)
+    const isoMatch = s.match(/^(\d{4})[/-](\d{1,2})[/-](\d{1,2})(?:[\sT].*)?$/);
+    if (isoMatch) {
+      const year = parseInt(isoMatch[1], 10);
+      const month = parseInt(isoMatch[2], 10);
+      const day = parseInt(isoMatch[3], 10);
+      if (isValidYmd(year, month, day)) {
+        return {
+          year,
+          month,
+          day,
+          dateStr: formatYmd(year, month, day),
+          source: 'iso_string',
+        };
+      }
+    }
+  }
 
   return null;
 }
 
 /**
  * Chuyển đổi ô Giờ trong Excel sang HH:mm:ss
- * Hỗ trợ số thực serial Excel (e.g. 46296.56319 hoặc 0.56319), chuỗi HH:mm, HH:mm:ss hoặc Date object
+ * Hỗ trợ:
+ *  - Số thực serial Excel (e.g. 46296.56319 hoặc 0.56319)
+ *  - Date object
+ *  - Chuỗi HH:mm, HH:mm:ss hoặc chuỗi kèm ngày (e.g. "13/11/2026 06:54:00", "2026-01-11 05:59:00")
  */
 function parseTimeCell(val: any): string | null {
   if (val === null || val === undefined || val === '') return null;
 
   // 1. Nếu là số serial Excel (lấy phần thập phân thể hiện thời gian trong ngày)
-  if (typeof val === 'number') {
+  if (typeof val === 'number' && !isNaN(val)) {
     const frac = val >= 1 ? val - Math.floor(val) : val;
-    const totalSeconds = Math.round(frac * 86400);
+    const totalSeconds = Math.round(frac * 86400) % 86400;
     const hours = Math.floor(totalSeconds / 3600);
     const minutes = Math.floor((totalSeconds % 3600) / 60);
     const seconds = totalSeconds % 60;
@@ -78,24 +148,105 @@ function parseTimeCell(val: any): string | null {
   }
 
   // 2. Nếu là Date object
-  // if (val instanceof Date && !isNaN(val.getTime())) {
-  //   const h = String(val.getHours()).padStart(2, '0');
-  //   const m = String(val.getMinutes()).padStart(2, '0');
-  //   const s = String(val.getSeconds()).padStart(2, '0');
-  //   return `${h}:${m}:${s}`;
-  // }
+  if (val instanceof Date && !isNaN(val.getTime())) {
+    const h = String(val.getHours()).padStart(2, '0');
+    const m = String(val.getMinutes()).padStart(2, '0');
+    const s = String(val.getSeconds()).padStart(2, '0');
+    return `${h}:${m}:${s}`;
+  }
 
-  // 3. Nếu là chuỗi
-  // if (typeof val === 'string') {
-  //   const s = val.trim();
-  //   if (/^\d{1,2}:\d{2}(:\d{2})?$/.test(s)) {
-  //     const p = s.split(':');
-  //     return `${p[0].padStart(2, '0')}:${p[1].padStart(2, '0')}:${(p[2] || '00').padStart(2, '0')}`;
-  //   }
-  //   return s;
-  // }
+  // 3. Nếu là chuỗi (giờ thuần hoặc chuỗi kèm ngày phía trước)
+  if (typeof val === 'string') {
+    const s = val.trim();
+    const timeMatch = s.match(/(?:^|[\sT])(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?(?:\s*(AM|PM))?$/i);
+    if (timeMatch) {
+      let hours = parseInt(timeMatch[1], 10);
+      const minutes = parseInt(timeMatch[2], 10);
+      const seconds = timeMatch[3] ? parseInt(timeMatch[3], 10) : 0;
+      const meridiem = timeMatch[4]?.toUpperCase();
+
+      if (meridiem === 'PM' && hours < 12) hours += 12;
+      if (meridiem === 'AM' && hours === 12) hours = 0;
+
+      if (hours >= 0 && hours <= 23 && minutes >= 0 && minutes <= 59 && seconds >= 0 && seconds <= 59) {
+        return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+      }
+    }
+  }
 
   return null;
+}
+
+/**
+ * Tự động phát hiện và sửa lỗi Excel theo chuẩn Mỹ (MM/DD/YYYY) đảo ngược Ngày <-> Tháng
+ * đối với dữ liệu máy chấm công định dạng Việt Nam (DD/MM/YYYY) từ ngày 01 đến ngày 12.
+ */
+function normalizeSwappedExcelDates<T extends { dateInfo: ParsedDateInfo; dateStr: string }>(
+  records: T[]
+): void {
+  const dmyYearMonths = new Set<string>();
+  const ambiguousRecords: T[] = [];
+
+  for (const rec of records) {
+    if (rec.dateInfo.source === 'dmy_string') {
+      dmyYearMonths.add(`${rec.dateInfo.year}-${rec.dateInfo.month}`);
+    } else {
+      ambiguousRecords.push(rec);
+    }
+  }
+
+  if (ambiguousRecords.length === 0) return;
+
+  const unswapped: T[] = [];
+
+  // Trường hợp 1: File có chuỗi dd/mm/yyyy (ngày 13..31) xác định rõ tháng gốc,
+  // còn ngày 01..12 bị Excel hiểu nhầm MM/DD nên ngày (day) trùng với tháng gốc.
+  if (dmyYearMonths.size > 0) {
+    for (const rec of ambiguousRecords) {
+      const { year, month, day } = rec.dateInfo;
+      if (
+        day <= 12 &&
+        month <= 12 &&
+        day !== month &&
+        dmyYearMonths.has(`${year}-${day}`) &&
+        isValidYmd(year, day, month)
+      ) {
+        rec.dateInfo = {
+          ...rec.dateInfo,
+          month: day,
+          day: month,
+          dateStr: formatYmd(year, day, month),
+        };
+        rec.dateStr = rec.dateInfo.dateStr;
+      } else {
+        unswapped.push(rec);
+      }
+    }
+  } else {
+    unswapped.push(...ambiguousRecords);
+  }
+
+  // Trường hợp 2: File chỉ có các ngày trong khoảng 01..12 (không có chuỗi ngày 13..31),
+  // tất cả đều có cùng 1 giá trị "day" (thực chất là tháng) nhưng rải rác qua nhiều "month" (thực chất là ngày).
+  if (unswapped.length > 0 && unswapped.every((r) => r.dateInfo.day <= 12)) {
+    const distinctYearMonths = new Set(unswapped.map((r) => `${r.dateInfo.year}-${r.dateInfo.month}`));
+    const distinctYearDays = new Set(unswapped.map((r) => `${r.dateInfo.year}-${r.dateInfo.day}`));
+
+    if (distinctYearDays.size === 1 && distinctYearMonths.size >= 2) {
+      for (const rec of unswapped) {
+        const { year, month, day } = rec.dateInfo;
+        if (day !== month && isValidYmd(year, day, month)) {
+          rec.dateInfo = {
+            ...rec.dateInfo,
+            month: day,
+            day: month,
+            dateStr: formatYmd(year, day, month),
+          };
+          rec.dateStr = rec.dateInfo.dateStr;
+        }
+      }
+    }
+  }
 }
 
 function timeToMinutes(timeStr: string): number {
@@ -218,6 +369,7 @@ export async function importExcelTimesheet(
     code: string;
     dateRaw: string;
     timeRaw: string;
+    dateInfo: ParsedDateInfo;
     dateStr: string;
     timeStr: string;
     punchType: number | null;
@@ -241,7 +393,7 @@ export async function importExcelTimesheet(
     const code = String(row[codeCol]).trim();
     const dateRaw = row[dateCol] !== undefined && row[dateCol] !== null ? String(row[dateCol]).trim() : '';
     const timeRaw = row[timeCol] !== undefined && row[timeCol] !== null ? String(row[timeCol]).trim() : '';
-    const dateStr = parseDateCell(row[dateCol]);
+    const dateInfo = parseDateCellInfo(row[dateCol]);
     const timeStr = parseTimeCell(row[timeCol]);
     const punchType =
       row[typeCol] !== undefined && row[typeCol] !== null && row[typeCol] !== ''
@@ -260,29 +412,35 @@ export async function importExcelTimesheet(
         ? String(row[machineNameCol]).trim()
         : '';
 
-    if (!dateStr || !timeStr) continue;
-
-    allCodes.add(code);
-    allDates.push(dateStr);
-    totalPunches++;
+    if (!dateInfo || !timeStr) continue;
 
     rawPunchesList.push({
       code,
       dateRaw,
       timeRaw,
-      dateStr,
+      dateInfo,
+      dateStr: dateInfo.dateStr,
       timeStr,
       punchType,
       punchSource,
       machineNumber,
       machineName,
     });
+  }
 
-    const key = `${code}||${dateStr}`;
+  // Chuẩn hóa lại các ngày 01..12 bị Excel chuẩn Mỹ (MM/DD/YYYY) đảo ngược Ngày <-> Tháng
+  normalizeSwappedExcelDates(rawPunchesList);
+
+  for (const p of rawPunchesList) {
+    allCodes.add(p.code);
+    allDates.push(p.dateStr);
+    totalPunches++;
+
+    const key = `${p.code}||${p.dateStr}`;
     if (!punchesByEmpDate[key]) {
       punchesByEmpDate[key] = [];
     }
-    punchesByEmpDate[key].push(timeStr);
+    punchesByEmpDate[key].push(p.timeStr);
   }
 
   allDates.sort();
